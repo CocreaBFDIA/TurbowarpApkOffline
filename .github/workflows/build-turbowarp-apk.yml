@@ -53,6 +53,21 @@ jobs:
           npx cap add android
           npx cap sync android
 
+      - name: Apply custom app icon
+        run: |
+          python3 - <<'EOF'
+          from PIL import Image
+          import os
+          src = Image.open("icon.png").convert("RGBA")
+          for folder, px in [("mipmap-mdpi",48),("mipmap-hdpi",72),("mipmap-xhdpi",96),("mipmap-xxhdpi",144),("mipmap-xxxhdpi",192)]:
+              d = f"tw-app/android/app/src/main/res/{folder}"
+              os.makedirs(d, exist_ok=True)
+              img = src.resize((px, px), Image.Resampling.LANCZOS)
+              img.save(f"{d}/ic_launcher.png")
+              img.save(f"{d}/ic_launcher_round.png")
+          EOF
+          
+
       - name: Build Debug APK
         run: |
           cd tw-app/android
