@@ -31,21 +31,39 @@ jobs:
 
       - name: Download TurboWarp source code (scratch-gui)
         run: |
-          rm -rf tw-src
-          git clone --depth 1 https://github.com/TurboWarp/scratch-gui.git tw-src
+          rm -rf "$GITHUB_WORKSPACE/tw-src"
+          git clone --depth 1 https://github.com/TurboWarp/scratch-gui.git "$GITHUB_WORKSPACE/tw-src"
 
       - name: Build full web editor (offline)
         run: |
-          cd tw-src
+          cd "$GITHUB_WORKSPACE/tw-src"
           npm ci --no-audit --no-fund
-          npm run build
+          node -e "console.log(JSON.stringify(require('./package.json').scripts || {}, null, 2))"
+          SCRIPT_NAME=$(node -e "
+            const s = require('./package.json').scripts || {};
+            for (const k of ['build', 'build:prod', 'build:production']) {
+              if (s[k]) { console.log(k); process.exit(0); }
+            }
+            process.exit(1);
+          ") || { echo "No se encontro script build / build:prod / build:production"; exit 1; }
+          echo "Usando script: $SCRIPT_NAME"
+          npm run "$SCRIPT_NAME"
 
       - name: Create Android project with Capacitor
         run: |
-          rm -rf tw-app
-          mkdir -p tw-app/www
-          cp -r tw-src/build/* tw-app/www/
-          cd tw-app
+          rm -rf "$GITHUB_WORKSPACE/tw-app"
+          mkdir -p "$GITHUB_WORKSPACE/tw-app/www"
+          if [ -d "$GITHUB_WORKSPACE/tw-src/build" ]; then
+            WEB_OUT="$GITHUB_WORKSPACE/tw-src/build"
+          elif [ -d "$GITHUB_WORKSPACE/tw-src/dist" ]; then
+            WEB_OUT="$GITHUB_WORKSPACE/tw-src/dist"
+          else
+            echo "No se encontro carpeta build ni dist en tw-src"
+            ls -la "$GITHUB_WORKSPACE/tw-src"
+            exit 1
+          fi
+          cp -r "$WEB_OUT/"* "$GITHUB_WORKSPACE/tw-app/www/"
+          cd "$GITHUB_WORKSPACE/tw-app"
           npm init -y >/dev/null 2>&1
           npm install --no-audit --no-fund @capacitor/core@6 @capacitor/cli@6 @capacitor/android@6
           cat > capacitor.config.json <<'EOF'
@@ -67,7 +85,7 @@ jobs:
           ls -la "$GITHUB_WORKSPACE"
           ICON_PATH="$GITHUB_WORKSPACE/icon.png"
           if [ ! -f "$ICON_PATH" ]; then
-            echo "Falta icon.png en la raíz del repo"
+            echo "Falta icon.png en la raiz del repo"
             exit 1
           fi
           command -v ffmpeg >/dev/null 2>&1 || (sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg)
@@ -82,7 +100,7 @@ jobs:
 
       - name: Build Debug APK
         run: |
-          cd tw-app/android
+          cd "$GITHUB_WORKSPACE/tw-app/android"
           chmod +x gradlew
           ./gradlew assembleDebug
 
