@@ -25,11 +25,12 @@ jobs:
           npm ci --legacy-peer-deps
 
       - name: Build full web editor (offline)
+      - name: Build full web editor (offline)
         run: |
           cd tw-gui
           export NODE_OPTIONS="--max-old-space-size=4096"
           export ROUTING_STYLE=file
-          SCRIPT_NAME=$(node -e "const s = require('./package.json').scripts || {}; console.error('Scripts:', Object.keys(s).join(', ')); const pick = ['build:prod', 'build:production', 'build'].find(k => s[k]); if (!pick) process.exit(1); console.log(pick);")
+          SCRIPT_NAME=$(node -e "const s = require('./package.json').scripts || {}; console.error('Scripts:', Object.keys(s).join(', ')); const pick = ['build:prod', 'build:production', 'build', 'webpack'].find(k => s[k]); if (!pick) process.exit(1); console.log(pick);")
           npm run "$SCRIPT_NAME"
           mkdir -p ../tw-app/www
           if [ -d build ]; then
