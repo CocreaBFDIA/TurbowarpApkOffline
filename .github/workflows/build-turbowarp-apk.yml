@@ -23,8 +23,7 @@ jobs:
           git clone --depth 1 https://github.com/TurboWarp/scratch-gui.git tw-gui
           cd tw-gui
           npm ci --legacy-peer-deps
-
-      - name: Build full web editor (offline)
+          
       - name: Build full web editor (offline)
         run: |
           cd tw-gui
