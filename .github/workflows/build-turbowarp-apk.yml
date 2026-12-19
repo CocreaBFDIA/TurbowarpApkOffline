@@ -13,7 +13,7 @@ jobs:
           node-version: 20
 
       - name: Install Java 17
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: 17
@@ -27,14 +27,22 @@ jobs:
       - name: Build full web editor (offline)
         run: |
           cd tw-gui
-          export NODE_OPTIONS="--max-old-space-size=6144"
+          export NODE_OPTIONS="--max-old-space-size=4096"
           export ROUTING_STYLE=file
-          npm run build
+          SCRIPT_NAME=$(node -e "const s = require('./package.json').scripts || {}; console.error('Scripts:', Object.keys(s).join(', ')); const pick = ['build:prod', 'build:production', 'build'].find(k => s[k]); if (!pick) process.exit(1); console.log(pick);")
+          npm run "$SCRIPT_NAME"
+          mkdir -p ../tw-app/www
+          if [ -d build ]; then
+            cp -a build/. ../tw-app/www/
+          elif [ -d dist ]; then
+            cp -a dist/. ../tw-app/www/
+          else
+            echo "No build/dist directory found"
+            exit 1
+          fi
 
       - name: Create Android project with Capacitor
         run: |
-          mkdir -p tw-app/www
-          cp -r tw-gui/build/* tw-app/www/
           cd tw-app
           npm init -y
           npm install @capacitor/core@6 @capacitor/cli@6 @capacitor/android@6
@@ -53,3 +61,4 @@ jobs:
         with:
           name: turbowarp-offline-apk
           path: tw-app/android/app/build/outputs/apk/debug/app-debug.apk
+          
