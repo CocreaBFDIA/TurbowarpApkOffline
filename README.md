@@ -18,4 +18,5 @@ Builds the TurboWarp editor from source and wraps it in an Android project with 
 - Building the editor depends on the current scripts in `TurboWarp/scratch-gui` and whether the output lands in `build/` or `dist/`.
 - Because this is a debug APK, Android may ask for permission to install from unknown sources.
 - Check TurboWarp component licenses before redistributing.
-- 
+- You need to install ZArchiver to import sprite3 and projects.
+- When you complete setting addons, leave the app and re-enter to return to the editor.
