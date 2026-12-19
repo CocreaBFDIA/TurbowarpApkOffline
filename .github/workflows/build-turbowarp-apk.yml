@@ -55,12 +55,17 @@ jobs:
 
       - name: Apply custom app icon
         run: |
+          if [ ! -f icon.png ]; then
+            echo "Falta icon.png en la raíz del repo"
+            exit 1
+          fi
+          command -v ffmpeg >/dev/null 2>&1 || (sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg)
           for pair in "mipmap-mdpi:48" "mipmap-hdpi:72" "mipmap-xhdpi:96" "mipmap-xxhdpi:144" "mipmap-xxxhdpi:192"; do
             folder="${pair%%:*}"
             px="${pair##*:}"
             out="tw-app/android/app/src/main/res/$folder"
             mkdir -p "$out"
-            ffmpeg -y -i icon.png -vf "scale=${px}:${px}" "$out/ic_launcher.png" >/dev/null 2>&1
+            ffmpeg -y -i icon.png -vf "scale=${px}:${px}" "$out/ic_launcher.png"
             cp "$out/ic_launcher.png" "$out/ic_launcher_round.png"
           done
           
