@@ -38,23 +38,18 @@ jobs:
         run: |
           cd "$GITHUB_WORKSPACE/tw-src"
           npm ci --no-audit --no-fund
-          echo "=== SCRIPTS DISPONIBLES ==="
-          node -e "console.log(JSON.stringify(require('./package.json').scripts || {}, null, 2))"
-          exit 1
+          npm run webpack
 
       - name: Create Android project with Capacitor
         run: |
           rm -rf "$GITHUB_WORKSPACE/tw-app"
           mkdir -p "$GITHUB_WORKSPACE/tw-app/www"
-          WEB_OUT=""
-          for candidate in "build" "dist" "www" "out"; do
-            if [ -d "$GITHUB_WORKSPACE/tw-src/$candidate" ]; then
-              WEB_OUT="$GITHUB_WORKSPACE/tw-src/$candidate"
-              break
-            fi
-          done
-          if [ -z "$WEB_OUT" ]; then
-            echo "No se encontro carpeta de salida web en tw-src"
+          if [ -d "$GITHUB_WORKSPACE/tw-src/build" ]; then
+            WEB_OUT="$GITHUB_WORKSPACE/tw-src/build"
+          elif [ -d "$GITHUB_WORKSPACE/tw-src/dist" ]; then
+            WEB_OUT="$GITHUB_WORKSPACE/tw-src/dist"
+          else
+            echo "No build or dist folder found in tw-src"
             ls -la "$GITHUB_WORKSPACE/tw-src"
             exit 1
           fi
@@ -81,7 +76,7 @@ jobs:
           ls -la "$GITHUB_WORKSPACE"
           ICON_PATH="$GITHUB_WORKSPACE/icon.png"
           if [ ! -f "$ICON_PATH" ]; then
-            echo "Falta icon.png en la raiz del repo"
+            echo "Missing icon.png in repository root"
             exit 1
           fi
           command -v ffmpeg >/dev/null 2>&1 || (sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg)
