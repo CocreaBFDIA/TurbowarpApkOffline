@@ -41,11 +41,15 @@ jobs:
           node -e "console.log(JSON.stringify(require('./package.json').scripts || {}, null, 2))"
           SCRIPT_NAME=$(node -e "
             const s = require('./package.json').scripts || {};
-            for (const k of ['build', 'build:prod', 'build:production']) {
+            const keys = Object.keys(s);
+            const preferred = ['build', 'build:prod', 'build:production', 'build:gui', 'build:dist', 'build:offline'];
+            for (const k of preferred) {
               if (s[k]) { console.log(k); process.exit(0); }
             }
+            const fallback = keys.find(k => /build/i.test(k) && !/test|lint|check|watch|clean/i.test(k));
+            if (fallback) { console.log(fallback); process.exit(0); }
             process.exit(1);
-          ") || { echo "No se encontro script build / build:prod / build:production"; exit 1; }
+          ") || { echo "No se encontro ningun script de build"; exit 1; }
           echo "Usando script: $SCRIPT_NAME"
           npm run "$SCRIPT_NAME"
 
@@ -53,15 +57,19 @@ jobs:
         run: |
           rm -rf "$GITHUB_WORKSPACE/tw-app"
           mkdir -p "$GITHUB_WORKSPACE/tw-app/www"
-          if [ -d "$GITHUB_WORKSPACE/tw-src/build" ]; then
-            WEB_OUT="$GITHUB_WORKSPACE/tw-src/build"
-          elif [ -d "$GITHUB_WORKSPACE/tw-src/dist" ]; then
-            WEB_OUT="$GITHUB_WORKSPACE/tw-src/dist"
-          else
-            echo "No se encontro carpeta build ni dist en tw-src"
+          WEB_OUT=""
+          for candidate in "build" "dist" "www" "out"; do
+            if [ -d "$GITHUB_WORKSPACE/tw-src/$candidate" ]; then
+              WEB_OUT="$GITHUB_WORKSPACE/tw-src/$candidate"
+              break
+            fi
+          done
+          if [ -z "$WEB_OUT" ]; then
+            echo "No se encontro carpeta de salida web en tw-src"
             ls -la "$GITHUB_WORKSPACE/tw-src"
             exit 1
           fi
+          echo "Copiando desde: $WEB_OUT"
           cp -r "$WEB_OUT/"* "$GITHUB_WORKSPACE/tw-app/www/"
           cd "$GITHUB_WORKSPACE/tw-app"
           npm init -y >/dev/null 2>&1
