@@ -2,6 +2,10 @@ name: Build TurboWarp Editor APK (Offline)
 
 on:
   workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/build-turbowarp-apk.yml"
 
 permissions:
   contents: write
@@ -9,53 +13,60 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
+
     steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
       - name: Install Node.js 24
         uses: actions/setup-node@v4
         with:
-          node-version: 24
+          node-version: "24"
 
       - name: Install Java 17
-        uses: actions/setup-java@v5
+        uses: actions/setup-java@v4
         with:
-          distribution: temurin
-          java-version: 17
+          distribution: "temurin"
+          java-version: "17"
 
       - name: Download TurboWarp source code (scratch-gui)
         run: |
-          git clone --depth 1 https://github.com/TurboWarp/scratch-gui.git tw-gui
-          cd tw-gui
-          npm ci --legacy-peer-deps
+          rm -rf tw-src
+          git clone --depth 1 https://github.com/TurboWarp/scratch-gui.git tw-src
 
       - name: Build full web editor (offline)
         run: |
-          cd tw-gui
-          export NODE_OPTIONS="--max-old-space-size=4096"
-          export ROUTING_STYLE=file
-          SCRIPT_NAME=$(node -e "const s = require('./package.json').scripts || {}; console.error('Scripts:', Object.keys(s).join(', ')); const pick = ['build:prod', 'build:production', 'build', 'webpack'].find(k => s[k]); if (!pick) process.exit(1); console.log(pick);")
-          npm run "$SCRIPT_NAME"
-          mkdir -p ../tw-app/www
-          if [ -d build ]; then
-            cp -a build/. ../tw-app/www/
-          elif [ -d dist ]; then
-            cp -a dist/. ../tw-app/www/
-          else
-            echo "No build/dist directory found"
-            exit 1
-          fi
+          cd tw-src
+          npm ci --no-audit --no-fund
+          npm run build
 
       - name: Create Android project with Capacitor
         run: |
+          rm -rf tw-app
+          mkdir -p tw-app/www
+          cp -r tw-src/build/* tw-app/www/
           cd tw-app
-          npm init -y
-          npm install @capacitor/core@6 @capacitor/cli@6 @capacitor/android@6
-          printf '{"appId":"org.turbowarp.offline","appName":"TurboWarp","webDir":"www"}\n' > capacitor.config.json
+          npm init -y >/dev/null 2>&1
+          npm install --no-audit --no-fund @capacitor/core@6 @capacitor/cli@6 @capacitor/android@6
+          cat > capacitor.config.json <<'EOF'
+          {
+            "appId": "org.turbowarp.offline",
+            "appName": "TurboWarp",
+            "webDir": "www",
+            "server": {
+              "androidScheme": "https"
+            }
+          }
+          EOF
           npx cap add android
           npx cap sync android
 
       - name: Apply custom app icon
         run: |
-          if [ ! -f icon.png ]; then
+          echo "PWD: $(pwd)"
+          ls -la "$GITHUB_WORKSPACE"
+          ICON_PATH="$GITHUB_WORKSPACE/icon.png"
+          if [ ! -f "$ICON_PATH" ]; then
             echo "Falta icon.png en la raíz del repo"
             exit 1
           fi
@@ -63,12 +74,12 @@ jobs:
           for pair in "mipmap-mdpi:48" "mipmap-hdpi:72" "mipmap-xhdpi:96" "mipmap-xxhdpi:144" "mipmap-xxxhdpi:192"; do
             folder="${pair%%:*}"
             px="${pair##*:}"
-            out="tw-app/android/app/src/main/res/$folder"
+            out="$GITHUB_WORKSPACE/tw-app/android/app/src/main/res/$folder"
             mkdir -p "$out"
-            ffmpeg -y -i icon.png -vf "scale=${px}:${px}" "$out/ic_launcher.png"
+            ffmpeg -y -i "$ICON_PATH" -vf "scale=${px}:${px}" "$out/ic_launcher.png"
             cp "$out/ic_launcher.png" "$out/ic_launcher_round.png"
           done
-          
+
       - name: Build Debug APK
         run: |
           cd tw-app/android
@@ -82,3 +93,5 @@ jobs:
           name: TurboWarp Offline APK (Latest)
           files: tw-app/android/app/build/outputs/apk/debug/app-debug.apk
           overwrite_files: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
