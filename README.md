@@ -21,6 +21,7 @@ Automated Android APK build of **TurboWarp**, designed to run **offline** using 
 - To apply addons, leave the app, swipe it away / dismiss it from the recents / open-apps history, and re-enter to return to the editor.
 - Some addons inject fixed UI labels (such as block counters or search bars) regardless of the global editor language setting.
 - Footer and external links (such as *Credits*, *TurboWarp Desktop*, *Documentation*, or *View studio on Scratch*) open in the system browser; the editor itself remains offline.
+- You can't save projects
 
 ## How It Builds
 
