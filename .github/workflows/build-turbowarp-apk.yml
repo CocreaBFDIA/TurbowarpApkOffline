@@ -70,6 +70,24 @@ jobs:
           npx cap add android
           npx cap sync android
 
+      - name: Configure Android permissions for saving
+        run: |
+          python3 - <<'PY'
+          import os
+          from pathlib import Path
+
+          p = Path(os.environ["GITHUB_WORKSPACE"]) / "tw-app/android/app/src/main/AndroidManifest.xml"
+          txt = p.read_text(encoding="utf-8")
+          perms = [
+              '<uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />',
+              '<uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="28" />',
+          ]
+          for perm in perms:
+              if perm not in txt:
+                  txt = txt.replace("</manifest>", f"    {perm}\n</manifest>")
+          p.write_text(txt, encoding="utf-8")
+          PY
+
       - name: Apply custom app icon
         run: |
           echo "PWD: $(pwd)"
@@ -97,13 +115,14 @@ jobs:
           cd "$GITHUB_WORKSPACE/tw-app/android"
           chmod +x gradlew
           ./gradlew assembleDebug
+          cp app/build/outputs/apk/debug/app-debug.apk "$GITHUB_WORKSPACE/Turbowarp.apk"
 
       - name: Upload APK to GitHub Releases
         uses: softprops/action-gh-release@v2
         with:
           tag_name: latest
           name: TurboWarp Offline APK (Latest)
-          files: tw-app/android/app/build/outputs/apk/debug/app-debug.apk
+          files: Turbowarp.apk
           overwrite_files: true
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
