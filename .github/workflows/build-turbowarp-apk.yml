@@ -31,17 +31,22 @@ jobs:
 
       - name: Download TurboWarp source code (scratch-gui)
         run: |
+          set -euo pipefail
           rm -rf "$GITHUB_WORKSPACE/tw-src"
           git clone --depth 1 https://github.com/TurboWarp/scratch-gui.git "$GITHUB_WORKSPACE/tw-src"
 
       - name: Build full web editor (offline)
+        env:
+          NODE_OPTIONS: "--max-old-space-size=4096"
         run: |
+          set -euo pipefail
           cd "$GITHUB_WORKSPACE/tw-src"
           npm ci --no-audit --no-fund
           npm run webpack
 
       - name: Create Android project with Capacitor
         run: |
+          set -euo pipefail
           rm -rf "$GITHUB_WORKSPACE/tw-app"
           mkdir -p "$GITHUB_WORKSPACE/tw-app/www"
           if [ -d "$GITHUB_WORKSPACE/tw-src/build" ]; then
@@ -53,7 +58,8 @@ jobs:
             ls -la "$GITHUB_WORKSPACE/tw-src"
             exit 1
           fi
-          cp -r "$WEB_OUT/"* "$GITHUB_WORKSPACE/tw-app/www/"
+          cp -r "$WEB_OUT/." "$GITHUB_WORKSPACE/tw-app/www/"
+          test -f "$GITHUB_WORKSPACE/tw-app/www/index.html"
           cd "$GITHUB_WORKSPACE/tw-app"
           npm init -y >/dev/null 2>&1
           npm install --no-audit --no-fund @capacitor/core@6 @capacitor/cli@6 @capacitor/android@6
@@ -68,61 +74,356 @@ jobs:
           }
           EOF
           npx cap add android
-          npx cap sync android
 
-      - name: Configure Android permissions for saving
+      - name: Inject save hook into web bundle
         run: |
+          set -euo pipefail
           python3 - <<'PY'
           import os
           from pathlib import Path
 
-          p = Path(os.environ["GITHUB_WORKSPACE"]) / "tw-app/android/app/src/main/AndroidManifest.xml"
-          txt = p.read_text(encoding="utf-8")
-          perms = [
-              '<uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />',
+          index_html = Path(os.environ["GITHUB_WORKSPACE"]) / "tw-app/www/index.html"
+          if not index_html.exists():
+              raise SystemExit("index.html not found")
+
+          html = index_html.read_text(encoding="utf-8", errors="ignore")
+          hook = """<script>
+          (function () {
+            var CHUNK_SIZE = 262144; // 256 KB por bloque
+
+            function canSaveChunked() {
+              return !!(
+                window.AndroidSave &&
+                typeof window.AndroidSave.beginSave === "function" &&
+                typeof window.AndroidSave.appendSaveChunk === "function" &&
+                typeof window.AndroidSave.finishSave === "function"
+              );
+            }
+
+            function bytesToBase64(bytes) {
+              var step = 0x8000;
+              var out = "";
+              for (var i = 0; i < bytes.length; i += step) {
+                out += String.fromCharCode.apply(null, bytes.subarray(i, i + step));
+              }
+              return btoa(out);
+            }
+
+            async function saveUrlChunked(url, filename) {
+              if (!canSaveChunked()) return false;
+              var safeName = (filename && String(filename).trim()) ? String(filename).trim() : "proyecto.sb3";
+              var sessionId = String(Date.now()) + "_" + Math.random().toString(36).slice(2, 8);
+              var response = await fetch(url);
+              var buffer = await response.arrayBuffer();
+              var bytes = new Uint8Array(buffer);
+
+              window.AndroidSave.beginSave(sessionId, safeName);
+              try {
+                for (var offset = 0; offset < bytes.length; offset += CHUNK_SIZE) {
+                  var slice = bytes.subarray(offset, Math.min(offset + CHUNK_SIZE, bytes.length));
+                  window.AndroidSave.appendSaveChunk(sessionId, bytesToBase64(slice));
+                }
+                window.AndroidSave.finishSave(sessionId);
+              } catch (err) {
+                if (typeof window.AndroidSave.cancelSave === "function") {
+                  window.AndroidSave.cancelSave(sessionId);
+                }
+                throw err;
+              }
+              return true;
+            }
+
+            document.addEventListener("click", function (e) {
+              var anchor = e.target && e.target.closest ? e.target.closest("a[download]") : null;
+              if (!anchor) return;
+              var href = anchor.getAttribute("href") || "";
+              if ((href.startsWith("blob:") || href.startsWith("data:")) && canSaveChunked()) {
+                e.preventDefault();
+                e.stopPropagation();
+                saveUrlChunked(href, anchor.getAttribute("download") || "proyecto.sb3").catch(function (err) {
+                  console.error("AndroidSave click error:", err);
+                });
+              }
+            }, true);
+
+            var origClick = HTMLAnchorElement.prototype.click;
+            HTMLAnchorElement.prototype.click = function () {
+              var href = this.getAttribute("href") || "";
+              var dl = this.getAttribute("download");
+              if (dl !== null && (href.startsWith("blob:") || href.startsWith("data:")) && canSaveChunked()) {
+                saveUrlChunked(href, dl || "proyecto.sb3").catch(function (err) {
+                  console.error("AndroidSave click() error:", err);
+                });
+                return;
+              }
+              return origClick.apply(this, arguments);
+            };
+          })();
+          </script>"""
+
+          if "AndroidSave.beginSave" not in html:
+              if "</body>" in html:
+                  html = html.replace("</body>", hook + "\n</body>", 1)
+              else:
+                  html = html + hook
+              index_html.write_text(html, encoding="utf-8")
+          PY
+          cd "$GITHUB_WORKSPACE/tw-app"
+          npx cap sync android
+
+      - name: Patch AndroidManifest and MainActivity
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import os
+          from pathlib import Path
+
+          ws = Path(os.environ["GITHUB_WORKSPACE"])
+          manifest = ws / "tw-app/android/app/src/main/AndroidManifest.xml"
+          txt = manifest.read_text(encoding="utf-8")
+          for perm in [
+              '<uses-permission android:name="android.permission.INTERNET" />',
               '<uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="28" />',
-          ]
-          for perm in perms:
+          ]:
               if perm not in txt:
                   txt = txt.replace("</manifest>", f"    {perm}\n</manifest>")
-          p.write_text(txt, encoding="utf-8")
-          PY
+          manifest.write_text(txt, encoding="utf-8")
 
-      - name: Apply custom app icon
-        run: |
-          echo "PWD: $(pwd)"
-          ls -la "$GITHUB_WORKSPACE"
-          ICON_PATH="$GITHUB_WORKSPACE/icon.png"
-          if [ ! -f "$ICON_PATH" ]; then
-            echo "Missing icon.png in repository root"
-            exit 1
-          fi
-          RES_DIR="$GITHUB_WORKSPACE/tw-app/android/app/src/main/res"
-          rm -rf "$RES_DIR/mipmap-anydpi-v26"
-          command -v ffmpeg >/dev/null 2>&1 || (sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg)
-          for pair in "mipmap-mdpi:48" "mipmap-hdpi:72" "mipmap-xhdpi:96" "mipmap-xxhdpi:144" "mipmap-xxxhdpi:192"; do
-            folder="${pair%%:*}"
-            px="${pair##*:}"
-            out="$RES_DIR/$folder"
-            mkdir -p "$out"
-            rm -f "$out/ic_launcher_foreground.png" "$out/ic_launcher_background.png"
-            ffmpeg -y -i "$ICON_PATH" -vf "scale=${px}:${px}" "$out/ic_launcher.png"
-            cp "$out/ic_launcher.png" "$out/ic_launcher_round.png"
-          done
+          java_files = list((ws / "tw-app/android/app/src/main/java").rglob("MainActivity.java"))
+          if not java_files:
+              raise SystemExit("MainActivity.java not found")
+          main_java = java_files[0]
+          pkg = "org.turbowarp.offline"
+          for line in main_java.read_text(encoding="utf-8").splitlines():
+              s = line.strip()
+              if s.startswith("package ") and s.endswith(";"):
+                  pkg = s[len("package "):-1].strip()
+                  break
 
-      - name: Build Debug APK
-        run: |
-          cd "$GITHUB_WORKSPACE/tw-app/android"
-          chmod +x gradlew
-          ./gradlew assembleDebug
-          cp app/build/outputs/apk/debug/app-debug.apk "$GITHUB_WORKSPACE/Turbowarp.apk"
+          java_src = r"""package __PKG__;
 
-      - name: Upload APK to GitHub Releases
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: latest
-          name: TurboWarp Offline APK (Latest)
-          files: Turbowarp.apk
-          overwrite_files: true
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          import android.app.Activity;
+          import android.app.DownloadManager;
+          import android.content.ContentResolver;
+          import android.content.ContentValues;
+          import android.content.Context;
+          import android.net.Uri;
+          import android.os.Build;
+          import android.os.Bundle;
+          import android.os.Environment;
+          import android.provider.MediaStore;
+          import android.util.Base64;
+          import android.webkit.DownloadListener;
+          import android.webkit.JavascriptInterface;
+          import android.webkit.URLUtil;
+          import android.webkit.WebView;
+          import android.widget.Toast;
+          import com.getcapacitor.BridgeActivity;
+          import java.io.File;
+          import java.io.FileInputStream;
+          import java.io.FileOutputStream;
+          import java.io.InputStream;
+          import java.io.OutputStream;
+          import java.util.Map;
+          import java.util.concurrent.ConcurrentHashMap;
+          import java.util.concurrent.ExecutorService;
+          import java.util.concurrent.Executors;
+
+          public class MainActivity extends BridgeActivity {
+              private boolean bridgeAttached = false;
+              private SaveBridge saveBridge;
+
+              @Override
+              public void onCreate(Bundle savedInstanceState) {
+                  super.onCreate(savedInstanceState);
+                  attachSaveBridge();
+              }
+
+              @Override
+              public void onStart() {
+                  super.onStart();
+                  attachSaveBridge();
+              }
+
+              @Override
+              public void onDestroy() {
+                  if (saveBridge != null) {
+                      saveBridge.shutdown();
+                  }
+                  super.onDestroy();
+              }
+
+              private void attachSaveBridge() {
+                  if (bridgeAttached || getBridge() == null || getBridge().getWebView() == null) {
+                      return;
+                  }
+                  final WebView webView = getBridge().getWebView();
+                  webView.getSettings().setJavaScriptEnabled(true);
+                  saveBridge = new SaveBridge(this);
+                  webView.addJavascriptInterface(saveBridge, "AndroidSave");
+                  webView.setDownloadListener(new DownloadListener() {
+                      @Override
+                      public void onDownloadStart(String url, String userAgent, String contentDisposition, String mimeType, long contentLength) {
+                          String filename = URLUtil.guessFileName(url, contentDisposition, mimeType);
+                          if (filename == null || filename.isEmpty()) {
+                              filename = "proyecto.sb3";
+                          }
+                          if (url.startsWith("blob:") || url.startsWith("data:")) {
+                              String safeUrl = url.replace("\\", "\\\\").replace("'", "\\'");
+                              String safeName = filename.replace("\\", "\\\\").replace("'", "\\'");
+                              String js = "(async function(){var r=await fetch('" + safeUrl + "');var b=await r.arrayBuffer();var u=new Uint8Array(b);var sid=String(Date.now())+'_dl';var cs=262144;window.AndroidSave.beginSave(sid,'" + safeName + "');for(var i=0;i<u.length;i+=cs){var sl=u.subarray(i,Math.min(i+cs,u.length));var s='';for(var j=0;j<sl.length;j+=0x8000){s+=String.fromCharCode.apply(null,sl.subarray(j,j+0x8000));}window.AndroidSave.appendSaveChunk(sid,btoa(s));}window.AndroidSave.finishSave(sid);})();";
+                              webView.evaluateJavascript(js, null);
+                              return;
+                          }
+                          try {
+                              DownloadManager.Request req = new DownloadManager.Request(Uri.parse(url));
+                              if (mimeType != null && !mimeType.isEmpty()) {
+                                  req.setMimeType(mimeType);
+                              }
+                              req.setTitle(filename);
+                              req.setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
+                              req.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, filename);
+                              DownloadManager dm = (DownloadManager) getSystemService(DOWNLOAD_SERVICE);
+                              if (dm != null) {
+                                  dm.enqueue(req);
+                                  Toast.makeText(getApplicationContext(), "Guardando " + filename, Toast.LENGTH_SHORT).show();
+                              }
+                          } catch (Exception e) {
+                              Toast.makeText(getApplicationContext(), "Error al guardar: " + e.getMessage(), Toast.LENGTH_LONG).show();
+                          }
+                      }
+                  });
+                  bridgeAttached = true;
+              }
+
+              public static class SaveBridge {
+                  private static final class Session {
+                      final String filename;
+                      final File tempFile;
+                      final FileOutputStream out;
+
+                      Session(String filename, File tempFile) throws Exception {
+                          this.filename = filename;
+                          this.tempFile = tempFile;
+                          this.out = new FileOutputStream(tempFile);
+                      }
+                  }
+
+                  private final Context ctx;
+                  private final ExecutorService io = Executors.newSingleThreadExecutor();
+                  private final Map<String, Session> sessions = new ConcurrentHashMap<>();
+
+                  SaveBridge(Context ctx) {
+                      this.ctx = ctx;
+                  }
+
+                  void shutdown() {
+                      for (Session s : sessions.values()) {
+                          try { s.out.close(); } catch (Exception ignored) {}
+                          try { s.tempFile.delete(); } catch (Exception ignored) {}
+                      }
+                      sessions.clear();
+                      io.shutdown();
+                  }
+
+                  private void notifyUser(final String msg) {
+                      if (ctx instanceof Activity) {
+                          ((Activity) ctx).runOnUiThread(new Runnable() {
+                              @Override
+                              public void run() {
+                                  Toast.makeText(ctx, msg, Toast.LENGTH_SHORT).show();
+                              }
+                          });
+                      }
+                  }
+
+                  @JavascriptInterface
+                  public void beginSave(final String sessionId, final String filename) {
+                      io.execute(new Runnable() {
+                          @Override
+                          public void run() {
+                              try {
+                                  String cleanName = (filename == null || filename.trim().isEmpty())
+                                      ? "proyecto.sb3"
+                                      : filename.trim().replaceAll("[\\\\/:*?\"<>|]", "_");
+                                  File dir = new File(ctx.getCacheDir(), "tw_saves");
+                                  if (!dir.exists() && !dir.mkdirs()) {
+                                      throw new IllegalStateException("Sin carpeta temporal");
+                                  }
+                                  File tmp = File.createTempFile("sb3_", ".part", dir);
+                                  Session prev = sessions.put(sessionId, new Session(cleanName, tmp));
+                                  if (prev != null) {
+                                      try { prev.out.close(); } catch (Exception ignored) {}
+                                      try { prev.tempFile.delete(); } catch (Exception ignored) {}
+                                  }
+                              } catch (Exception e) {
+                                  notifyUser("Error iniciando guardado: " + e.getMessage());
+                              }
+                          }
+                      });
+                  }
+
+                  @JavascriptInterface
+                  public void appendSaveChunk(final String sessionId, final String base64Chunk) {
+                      io.execute(new Runnable() {
+                          @Override
+                          public void run() {
+                              Session s = sessions.get(sessionId);
+                              if (s == null) return;
+                              try {
+                                  byte[] data = Base64.decode(base64Chunk, Base64.DEFAULT);
+                                  s.out.write(data);
+                              } catch (Exception e) {
+                                  sessions.remove(sessionId);
+                                  try { s.out.close(); } catch (Exception ignored) {}
+                                  try { s.tempFile.delete(); } catch (Exception ignored) {}
+                                  notifyUser("Error escribiendo bloque: " + e.getMessage());
+                              }
+                          }
+                      });
+                  }
+
+                  @JavascriptInterface
+                  public void finishSave(final String sessionId) {
+                      io.execute(new Runnable() {
+                          @Override
+                          public void run() {
+                              Session s = sessions.remove(sessionId);
+                              if (s == null) return;
+                              Uri uri = null;
+                              ContentResolver resolver = ctx.getContentResolver();
+                              try {
+                                  s.out.flush();
+                                  s.out.close();
+
+                                  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                                      ContentValues values = new ContentValues();
+                                      values.put(MediaStore.Downloads.DISPLAY_NAME, s.filename);
+                                      values.put(MediaStore.Downloads.MIME_TYPE, "application/octet-stream");
+                                      values.put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS);
+                                      values.put(MediaStore.Downloads.IS_PENDING, 1);
+                                      uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
+                                      if (uri == null) {
+                                          throw new IllegalStateException("Uri nula");
+                                      }
+                                      try (InputStream in = new FileInputStream(s.tempFile);
+                                           OutputStream out = resolver.openOutputStream(uri)) {
+                                          if (out == null) throw new IllegalStateException("Stream nulo");
+                                          byte[] buf = new byte[65536];
+                                          int n;
+                                          while ((n = in.read(buf)) != -1) {
+                                              out.write(buf, 0, n);
+                                          }
+                                          out.flush();
+                                      }
+                                      ContentValues done = new ContentValues();
+                                      done.put(MediaStore.Downloads.IS_PENDING, 0);
+                                      resolver.update(uri, done, null, null);
+                                      uri = null;
+                                  } else {
+                                      File dir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS);
+                                      if (!dir.exists() && !dir.mkdirs()) {
+                                          throw new IllegalStateException("Sin carpeta Descargas");
+                                      }
+                                      File dest = new File(dir, s.filename);
+                             
