@@ -89,7 +89,7 @@ jobs:
           html = index_html.read_text(encoding="utf-8", errors="ignore")
           hook = """<script>
           (function () {
-            var CHUNK_SIZE = 262144; // 256 KB por bloque
+            var CHUNK_SIZE = 262144;
 
             function canSaveChunked() {
               return !!(
@@ -178,8 +178,7 @@ jobs:
           import os
           from pathlib import Path
 
-          ws = Path(os.environ["GITHUB_WORKSPACE"])
-          manifest = ws / "tw-app/android/app/src/main/AndroidManifest.xml"
+          manifest = Path(os.environ["GITHUB_WORKSPACE"]) / "tw-app/android/app/src/main/AndroidManifest.xml"
           txt = manifest.read_text(encoding="utf-8")
           for perm in [
               '<uses-permission android:name="android.permission.INTERNET" />',
@@ -188,19 +187,15 @@ jobs:
               if perm not in txt:
                   txt = txt.replace("</manifest>", f"    {perm}\n</manifest>")
           manifest.write_text(txt, encoding="utf-8")
+          PY
 
-          java_files = list((ws / "tw-app/android/app/src/main/java").rglob("MainActivity.java"))
-          if not java_files:
-              raise SystemExit("MainActivity.java not found")
-          main_java = java_files[0]
-          pkg = "org.turbowarp.offline"
-          for line in main_java.read_text(encoding="utf-8").splitlines():
-              s = line.strip()
-              if s.startswith("package ") and s.endswith(";"):
-                  pkg = s[len("package "):-1].strip()
-                  break
+          MAIN_JAVA=$(find "$GITHUB_WORKSPACE/tw-app/android/app/src/main/java" -name "MainActivity.java" | head -n 1)
+          test -n "$MAIN_JAVA"
+          PKG=$(sed -n 's/^package \([^;]*\);/\1/p' "$MAIN_JAVA" | head -n 1)
+          PKG="${PKG:-org.turbowarp.offline}"
 
-          java_src = r"""package __PKG__;
+          cat > "$MAIN_JAVA" <<'JAVA_EOF'
+          package __PKG__;
 
           import android.app.Activity;
           import android.app.DownloadManager;
@@ -338,29 +333,24 @@ jobs:
                   }
 
                   @JavascriptInterface
-                  public void beginSave(final String sessionId, final String filename) {
-                      io.execute(new Runnable() {
-                          @Override
-                          public void run() {
-                              try {
-                                  String cleanName = (filename == null || filename.trim().isEmpty())
-                                      ? "proyecto.sb3"
-                                      : filename.trim().replaceAll("[\\\\/:*?\"<>|]", "_");
-                                  File dir = new File(ctx.getCacheDir(), "tw_saves");
-                                  if (!dir.exists() && !dir.mkdirs()) {
-                                      throw new IllegalStateException("Sin carpeta temporal");
-                                  }
-                                  File tmp = File.createTempFile("sb3_", ".part", dir);
-                                  Session prev = sessions.put(sessionId, new Session(cleanName, tmp));
-                                  if (prev != null) {
-                                      try { prev.out.close(); } catch (Exception ignored) {}
-                                      try { prev.tempFile.delete(); } catch (Exception ignored) {}
-                                  }
-                              } catch (Exception e) {
-                                  notifyUser("Error iniciando guardado: " + e.getMessage());
-                              }
+                  public synchronized void beginSave(final String sessionId, final String filename) {
+                      try {
+                          String cleanName = (filename == null || filename.trim().isEmpty())
+                              ? "proyecto.sb3"
+                              : filename.trim().replaceAll("[\\\\/:*?\"<>|]", "_");
+                          File dir = new File(ctx.getCacheDir(), "tw_saves");
+                          if (!dir.exists() && !dir.mkdirs()) {
+                              throw new IllegalStateException("Sin carpeta temporal");
                           }
-                      });
+                          File tmp = File.createTempFile("sb3_", ".part", dir);
+                          Session prev = sessions.put(sessionId, new Session(cleanName, tmp));
+                          if (prev != null) {
+                              try { prev.out.close(); } catch (Exception ignored) {}
+                              try { prev.tempFile.delete(); } catch (Exception ignored) {}
+                          }
+                      } catch (Exception e) {
+                          notifyUser("Error iniciando guardado: " + e.getMessage());
+                      }
                   }
 
                   @JavascriptInterface
@@ -426,4 +416,84 @@ jobs:
                                           throw new IllegalStateException("Sin carpeta Descargas");
                                       }
                                       File dest = new File(dir, s.filename);
-                             
+                                      try (InputStream in = new FileInputStream(s.tempFile);
+                                           OutputStream out = new FileOutputStream(dest)) {
+                                          byte[] buf = new byte[65536];
+                                          int n;
+                                          while ((n = in.read(buf)) != -1) {
+                                              out.write(buf, 0, n);
+                                          }
+                                          out.flush();
+                                      }
+                                  }
+                                  notifyUser("Guardado en Descargas: " + s.filename);
+                              } catch (Exception e) {
+                                  if (uri != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                                      try { resolver.delete(uri, null, null); } catch (Exception ignored) {}
+                                  }
+                                  notifyUser("Error guardando: " + e.getMessage());
+                              } finally {
+                                  try { s.tempFile.delete(); } catch (Exception ignored) {}
+                              }
+                          }
+                      });
+                  }
+
+                  @JavascriptInterface
+                  public void cancelSave(final String sessionId) {
+                      io.execute(new Runnable() {
+                          @Override
+                          public void run() {
+                              Session s = sessions.remove(sessionId);
+                              if (s == null) return;
+                              try { s.out.close(); } catch (Exception ignored) {}
+                              try { s.tempFile.delete(); } catch (Exception ignored) {}
+                          }
+                      });
+                  }
+              }
+          }
+          JAVA_EOF
+          sed -i "s/__PKG__/${PKG}/g" "$MAIN_JAVA"
+
+      - name: Apply custom app icon
+        run: |
+          set -euo pipefail
+          echo "PWD: $(pwd)"
+          ls -la "$GITHUB_WORKSPACE"
+          ICON_PATH="$GITHUB_WORKSPACE/icon.png"
+          if [ ! -f "$ICON_PATH" ]; then
+            echo "Missing icon.png in repository root"
+            exit 1
+          fi
+          RES_DIR="$GITHUB_WORKSPACE/tw-app/android/app/src/main/res"
+          rm -rf "$RES_DIR/mipmap-anydpi-v26"
+          command -v ffmpeg >/dev/null 2>&1 || (sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg)
+          for pair in "mipmap-mdpi:48" "mipmap-hdpi:72" "mipmap-xhdpi:96" "mipmap-xxhdpi:144" "mipmap-xxxhdpi:192"; do
+            folder="${pair%%:*}"
+            px="${pair##*:}"
+            out="$RES_DIR/$folder"
+            mkdir -p "$out"
+            rm -f "$out/ic_launcher_foreground.png" "$out/ic_launcher_background.png"
+            ffmpeg -y -i "$ICON_PATH" -vf "scale=${px}:${px}" "$out/ic_launcher.png"
+            cp "$out/ic_launcher.png" "$out/ic_launcher_round.png"
+          done
+
+      - name: Build Debug APK
+        run: |
+          set -euo pipefail
+          cd "$GITHUB_WORKSPACE/tw-app/android"
+          chmod +x gradlew
+          ./gradlew assembleDebug
+          cp app/build/outputs/apk/debug/app-debug.apk "$GITHUB_WORKSPACE/Turbowarp.apk"
+          test -s "$GITHUB_WORKSPACE/Turbowarp.apk"
+
+      - name: Upload APK to GitHub Releases
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: latest
+          name: TurboWarp Offline APK (Latest)
+          files: Turbowarp.apk
+          overwrite_files: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
